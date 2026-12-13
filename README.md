@@ -127,6 +127,8 @@ enable it (the bot that prepared the change may not write to that directory).
 | [`README_MILITARY_GRADE.md`](README_MILITARY_GRADE.md) | the hardened `NanoTensor` (validation, health, recovery) |
 | [`IMPLEMENTATION_SUMMARY.md`](IMPLEMENTATION_SUMMARY.md) | module-by-module implementation notes |
 | [`QUALITY-AUDIT.md`](QUALITY-AUDIT.md) | an earlier audit of the pre-0.2 layout (some findings no longer apply — `HANDOFF.md` says which) |
+| [`CHANGELOG.md`](CHANGELOG.md) | unreleased and published change history |
+| [`docs/ENGINEERING-NOTES-2026-12.md`](docs/ENGINEERING-NOTES-2026-12.md) | recent hardening work, verification and remaining caveats |
 | [`docs/`](docs) | whitepaper, architecture essay, owner's manual |
 
 ---

@@ -77,6 +77,36 @@ class TestTensors:
         with pytest.raises(SerializationError):
             SymboSerializer.serialize_tensor([[1, 2], [3, 4]], "msgpack")
 
+    @pytest.mark.parametrize("mutate, message", [
+        (lambda payload: payload.update(shape=[2, 2], rank=1, size=4), "rank"),
+        (lambda payload: payload.update(shape=[2, 2], rank=2, size=3), "size"),
+        (lambda payload: payload.update(shape=[2, 2], rank=2, size=4, data=["x"]), "data length"),
+        (lambda payload: payload.update(shape=[0], rank=1, size=0, data=[]), "positive integer"),
+        (lambda payload: payload.update(shape=[1_000_001], rank=1, size=1_000_001, data=[]),
+         "element limit"),
+    ])
+    def test_malformed_json_metadata_is_rejected_before_allocation(self, mutate, message):
+        payload = {"type": "SymbolicTensor", "name": "bad", "shape": [1],
+                   "rank": 1, "size": 1, "data": ["x"]}
+        mutate(payload)
+        encoded = json.dumps(payload).encode("utf-8")
+        with pytest.raises(SerializationError, match=message):
+            SymboSerializer.deserialize_tensor(encoded, "json")
+
+    def test_non_object_tensor_payload_is_rejected(self):
+        with pytest.raises(SerializationError, match="object"):
+            SymboSerializer.deserialize_tensor(b"[]", "json")
+
+    def test_non_bytes_payload_is_rejected(self):
+        with pytest.raises(SerializationError, match="bytes-like"):
+            SymboSerializer.deserialize_tensor({"not": "bytes"}, "json")
+
+    def test_invalid_tensor_element_is_reported_with_its_index(self):
+        payload = {"type": "SymbolicTensor", "name": "bad", "shape": [1],
+                   "rank": 1, "size": 1, "data": ["x.__class__"]}
+        with pytest.raises(SerializationError, match="flat index 0"):
+            SymboSerializer.deserialize_tensor(json.dumps(payload).encode(), "json")
+
 
 class TestPolicyFunctions:
     @pytest.fixture()
