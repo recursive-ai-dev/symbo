@@ -37,6 +37,11 @@ if TYPE_CHECKING:  # pragma: no cover - import cycle guard for type checkers
 
 logger = logging.getLogger("symbo.io.serialization")
 
+# Bound allocations when restoring untrusted tensor metadata. One million object
+# slots is already a generous in-memory tensor; callers with larger arrays should
+# use Arrow/columnar storage rather than materializing every element as SymPy.
+_MAX_DESERIALIZED_TENSOR_ELEMENTS = 1_000_000
+
 # Optional I/O backends: msgpack for compact records, pyarrow for columnar data.
 msgpack = optional_module("msgpack")
 pa = optional_module("pyarrow")
@@ -225,46 +230,81 @@ class SymboSerializer:
 
         _check_format(fmt, ("arrow", "msgpack", "json"))
 
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise SerializationError("tensor payload must be bytes-like")
+        data = bytes(data)
+
         if fmt == 'arrow':
             if pa is None:
                 raise SerializationError("pyarrow not available")
 
-            # Read Arrow table
             try:
                 table = pa.ipc.open_stream(data).read_all()
+                metadata_json = (table.schema.metadata or {}).get(b"symbo_metadata")
+                if metadata_json is None:
+                    raise SerializationError(
+                        "arrow tensor payload is missing its 'symbo_metadata' schema entry"
+                    )
+                metadata = json.loads(metadata_json.decode('utf-8'))
+                flat_data = table["element"].to_pylist()
             except SerializationError:
                 raise
-            except Exception as e:  # foreign or truncated buffer
+            except Exception as e:  # foreign, malformed, or truncated buffer
                 raise SerializationError(f"could not decode arrow tensor payload: {e}") from e
-
-            # Extract metadata
-            metadata_json = (table.schema.metadata or {}).get(b"symbo_metadata")
-            if metadata_json is None:
-                raise SerializationError("arrow tensor payload is missing its 'symbo_metadata' schema entry")
-
-            metadata = json.loads(metadata_json.decode('utf-8'))
-
-            # Extract data
-            flat_data = table["element"].to_pylist()
-
         else:  # msgpack / json
             obj = SymboSerializer._unpack(data, fmt)
+            if not isinstance(obj, dict):
+                raise SerializationError("tensor payload must be an object")
             missing = [k for k in ("name", "shape", "rank", "size", "data") if k not in obj]
             if missing:
-                raise SerializationError(f"msgpack tensor payload is missing {', '.join(missing)}")
-            metadata = {k: obj[k] for k in ("name", "shape", "rank", "size")}
+                raise SerializationError(f"tensor payload is missing {', '.join(missing)}")
+            metadata = {k: obj[k] for k in ("type", "name", "shape", "rank", "size")
+                        if k in obj}
             flat_data = obj["data"]
 
-        # Reconstruct tensor
-        shape = tuple(metadata["shape"])
+        shape = SymboSerializer._validate_tensor_payload(metadata, flat_data)
         tensor = SymbolicTensor(shape, name=metadata["name"])
-
-        # Fill with expressions
         for i, expr_str in enumerate(flat_data):
             idx = np.unravel_index(i, shape)
-            tensor.data[idx] = safe_sympify(expr_str)
+            try:
+                tensor.data[idx] = safe_sympify(expr_str)
+            except (TypeError, ValueError) as e:
+                raise SerializationError(f"invalid tensor expression at flat index {i}: {e}") from e
 
         return tensor
+
+    @staticmethod
+    def _validate_tensor_payload(metadata: Any, flat_data: Any) -> tuple[int, ...]:
+        """Validate shape and element metadata before allocating a tensor."""
+        if not isinstance(metadata, dict):
+            raise SerializationError("tensor metadata must be an object")
+        if metadata.get("type") != "SymbolicTensor":
+            raise SerializationError("expected a SymbolicTensor payload")
+        if not isinstance(metadata.get("name"), str):
+            raise SerializationError("tensor name must be a string")
+        raw_shape = metadata.get("shape")
+        if (not isinstance(raw_shape, (list, tuple)) or not raw_shape
+                or any(type(dim) is not int or dim <= 0 for dim in raw_shape)):
+            raise SerializationError("tensor shape must contain positive integer dimensions")
+
+        size = 1
+        for dim in raw_shape:
+            size *= dim
+            if size > _MAX_DESERIALIZED_TENSOR_ELEMENTS:
+                raise SerializationError(
+                    f"tensor exceeds the {_MAX_DESERIALIZED_TENSOR_ELEMENTS:,}-element limit"
+                )
+        if type(metadata.get("rank")) is not int or metadata["rank"] != len(raw_shape):
+            raise SerializationError("tensor rank does not match its shape")
+        if type(metadata.get("size")) is not int or metadata["size"] != size:
+            raise SerializationError("tensor size does not match its shape")
+        if not isinstance(flat_data, list) or len(flat_data) != size:
+            raise SerializationError(
+                f"tensor data length must equal its shape size ({size})"
+            )
+        if any(not isinstance(item, str) for item in flat_data):
+            raise SerializationError("tensor elements must be expression strings")
+        return tuple(raw_shape)
 
     @staticmethod
     def _coefficient_entries(coefficients: Dict[Any, Any]) -> Dict[str, List[str]]:
@@ -374,6 +414,9 @@ class SymboSerializer:
     @staticmethod
     def _unpack(data: bytes, fmt: Optional[str]) -> Dict[str, Any]:
         """Decode msgpack/JSON bytes into a payload dict."""
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise SerializationError("serialized payload must be bytes-like")
+        data = bytes(data)
         if fmt is None:
             fmt = _default_format()
         if fmt == 'msgpack':
@@ -384,7 +427,7 @@ class SymboSerializer:
                 )
             try:
                 return msgpack.unpackb(data, raw=False)
-            except (ValueError, msgpack.exceptions.ExtraData) as exc:
+            except Exception as exc:
                 raise SerializationError(f"corrupt msgpack payload: {exc}") from exc
         if fmt == 'json':
             try:
