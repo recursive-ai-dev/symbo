@@ -76,6 +76,16 @@ class TestStreaming:
         assert len(chunks) == 1
         assert len(chunks[0]["items"]) == 2
 
+    @pytest.mark.parametrize("chunk_size", [0, -1])
+    def test_non_positive_chunk_size_is_rejected(self, chunk_size):
+        with pytest.raises(ValueError, match="chunk_size must be positive"):
+            StreamingGröbnerSolver([x - 1], [x], chunk_size=chunk_size)
+
+    @pytest.mark.parametrize("chunk_size", [1.5, "2"])
+    def test_non_integer_chunk_size_is_rejected(self, chunk_size):
+        with pytest.raises(TypeError, match="chunk_size must be a positive integer"):
+            StreamingGröbnerSolver([x - 1], [x], chunk_size=chunk_size)
+
     def test_solutions_are_streamed_as_strings_for_wire_safety(self, solver):
         chunks = list(solver.stream_solutions())
         assert [c["type"] for c in chunks][-1] == "completion"

@@ -21,10 +21,12 @@ Key Features:
 - Integration with SymPy's Gröbner basis algorithms
 """
 
+import json
+import operator
+from typing import List, Dict, Generator, Optional, Any, Union
+
 import sympy as sp
 from sympy import groebner, Poly, solve
-from typing import List, Dict, Generator, Optional, Any, Union
-import json
 
 
 class GroebnerSolveError(ValueError):
@@ -121,7 +123,7 @@ class StreamingGröbnerSolver:
     order : str, optional
         Monomial ordering ('lex', 'grlex', 'grevlex')
     chunk_size : int, optional
-        Number of basis polynomials to yield per chunk
+        Positive number of basis polynomials to yield per chunk
 
     Examples
     --------
@@ -139,6 +141,13 @@ class StreamingGröbnerSolver:
                  order: str = 'lex',
                  chunk_size: int = 1):
         """Initialize streaming Gröbner solver."""
+        try:
+            chunk_size = operator.index(chunk_size)
+        except TypeError as exc:
+            raise TypeError("chunk_size must be a positive integer") from exc
+        if chunk_size <= 0:
+            raise ValueError(f"chunk_size must be positive, got {chunk_size}")
+
         self.state = GröbnerBasisState(polynomials, variables, order)
         self.chunk_size = chunk_size
 
